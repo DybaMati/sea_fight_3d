@@ -65,6 +65,9 @@ const mouseNdc = new THREE.Vector2();
 const entityMeshes = new Map();
 const bulletMeshes = new Map();
 const targetMeshMap = new Map();
+const entityLabels = new Map();
+const entityRenderState = new Map();
+const bulletRenderState = new Map();
 let cameraZoomFactor = 1;
 const minZoom = 0.55;
 const maxZoom = 2.2;
@@ -76,6 +79,18 @@ function worldSize() {
     width: (state && state.world && state.world.width) || DEFAULT_WORLD_WIDTH,
     height: (state && state.world && state.world.height) || DEFAULT_WORLD_HEIGHT
   };
+}
+
+function normalizeAngle(rad) {
+  let a = rad;
+  while (a > Math.PI) a -= Math.PI * 2;
+  while (a < -Math.PI) a += Math.PI * 2;
+  return a;
+}
+
+function angleLerp(current, target, t) {
+  const diff = normalizeAngle(target - current);
+  return current + diff * t;
 }
 
 function worldToSceneX(x) {
@@ -240,12 +255,25 @@ closePlayersBtn.addEventListener("click", () => {
 });
 
 function shipMesh(color) {
-  const geom = new THREE.ConeGeometry(7, 22, 8);
-  const mat = new THREE.MeshStandardMaterial({ color });
-  const mesh = new THREE.Mesh(geom, mat);
-  mesh.rotation.x = Math.PI / 2;
-  mesh.castShadow = true;
-  return mesh;
+  const group = new THREE.Group();
+
+  const hull = new THREE.Mesh(
+    new THREE.ConeGeometry(7, 22, 8),
+    new THREE.MeshStandardMaterial({ color })
+  );
+  hull.rotation.x = Math.PI / 2;
+  hull.castShadow = true;
+  group.add(hull);
+
+  // Bright bow marker makes rotation direction obvious.
+  const bow = new THREE.Mesh(
+    new THREE.SphereGeometry(1.8, 8, 8),
+    new THREE.MeshStandardMaterial({ color: 0xffe38a, emissive: 0x8a6a12, emissiveIntensity: 0.35 })
+  );
+  bow.position.set(0, 0.8, 11);
+  group.add(bow);
+
+  return group;
 }
 
 function mobMesh(color) {
@@ -268,32 +296,129 @@ function clearMissing(map, liveSet) {
     scene.remove(mesh);
     map.delete(id);
     targetMeshMap.delete(id);
+    entityRenderState.delete(id);
   }
+}
+
+const labelsLayer = document.createElement("div");
+labelsLayer.style.position = "fixed";
+labelsLayer.style.left = "0";
+labelsLayer.style.top = "0";
+labelsLayer.style.width = "100vw";
+labelsLayer.style.height = "100vh";
+labelsLayer.style.pointerEvents = "none";
+labelsLayer.style.zIndex = "7";
+document.body.appendChild(labelsLayer);
+
+function clearMissingLabels(liveSet) {
+  for (const [id, el] of entityLabels.entries()) {
+    if (liveSet.has(id)) continue;
+    el.remove();
+    entityLabels.delete(id);
+  }
+}
+
+function clearMissingBulletRenderState(liveSet) {
+  for (const id of bulletRenderState.keys()) {
+    if (liveSet.has(id)) continue;
+    bulletRenderState.delete(id);
+  }
+}
+
+function upsertEntityLabel(id, text, color, x, y, z) {
+  let el = entityLabels.get(id);
+  if (!el) {
+    el = document.createElement("div");
+    el.style.position = "fixed";
+    el.style.transform = "translate(-50%, -100%)";
+    el.style.fontSize = "11px";
+    el.style.fontWeight = "700";
+    el.style.textShadow = "0 1px 3px rgba(0,0,0,.9)";
+    el.style.whiteSpace = "nowrap";
+    labelsLayer.appendChild(el);
+    entityLabels.set(id, el);
+  }
+  el.textContent = text;
+  el.style.color = color;
+
+  const projected = new THREE.Vector3(x, y, z).project(camera);
+  const visible = projected.z > -1 && projected.z < 1;
+  if (!visible) {
+    el.style.display = "none";
+    return;
+  }
+
+  const screenX = (projected.x * 0.5 + 0.5) * window.innerWidth;
+  const screenY = (-projected.y * 0.5 + 0.5) * window.innerHeight;
+  el.style.display = "block";
+  el.style.left = `${screenX}px`;
+  el.style.top = `${screenY}px`;
 }
 
 function upsertEntity(id, kind, x, y, angle, color, isMine = false) {
   let mesh = entityMeshes.get(id);
+  let rState = entityRenderState.get(id);
   if (!mesh) {
     mesh = kind === "mob" ? mobMesh(color) : shipMesh(isMine ? 0x5fe0a3 : 0x79b7ff);
+    mesh.userData.entityId = id;
+    if (mesh.isGroup) {
+      mesh.traverse((child) => {
+        child.userData.entityId = id;
+      });
+    }
     scene.add(mesh);
     entityMeshes.set(id, mesh);
+    const sx = worldToSceneX(x);
+    const sz = worldToSceneZ(y);
+    rState = { x: sx, z: sz, angle };
+    entityRenderState.set(id, rState);
+    mesh.position.set(sx, 8, sz);
+    mesh.rotation.y = -angle + Math.PI / 2;
   }
   if (kind === "mob") {
     mesh.material.color.set(color || 0xc66e51);
   }
-  mesh.position.set(worldToSceneX(x), 8, worldToSceneZ(y));
-  mesh.rotation.y = -angle + Math.PI / 2;
+  if (!rState) {
+    const sx = worldToSceneX(x);
+    const sz = worldToSceneZ(y);
+    rState = { x: sx, z: sz, angle };
+    entityRenderState.set(id, rState);
+  }
+
+  const targetX = worldToSceneX(x);
+  const targetZ = worldToSceneZ(y);
+  const posSmooth = 0.35;
+  const angleSmooth = 0.4;
+  rState.x += (targetX - rState.x) * posSmooth;
+  rState.z += (targetZ - rState.z) * posSmooth;
+  rState.angle = angleLerp(rState.angle, angle, angleSmooth);
+  mesh.position.set(rState.x, 8, rState.z);
+  mesh.rotation.y = -rState.angle + Math.PI / 2;
   targetMeshMap.set(id, mesh);
 }
 
 function upsertBullet(id, x, y) {
   let mesh = bulletMeshes.get(id);
+  let rState = bulletRenderState.get(id);
   if (!mesh) {
     mesh = bulletMesh();
     scene.add(mesh);
     bulletMeshes.set(id, mesh);
+    const sx = worldToSceneX(x);
+    const sz = worldToSceneZ(y);
+    rState = { x: sx, z: sz };
+    bulletRenderState.set(id, rState);
+    mesh.position.set(sx, 3.5, sz);
   }
-  mesh.position.set(worldToSceneX(x), 3.5, worldToSceneZ(y));
+  if (!rState) {
+    rState = { x: worldToSceneX(x), z: worldToSceneZ(y) };
+    bulletRenderState.set(id, rState);
+  }
+  const targetX = worldToSceneX(x);
+  const targetZ = worldToSceneZ(y);
+  rState.x += (targetX - rState.x) * 0.55;
+  rState.z += (targetZ - rState.z) * 0.55;
+  mesh.position.set(rState.x, 3.5, rState.z);
 }
 
 function pickTargetOrMove(event) {
@@ -307,12 +432,19 @@ function pickTargetOrMove(event) {
     return id !== (me && me.id);
   });
   const objects = meshes.map(([, m]) => m);
-  const hits = raycaster.intersectObjects(objects, false);
+  const hits = raycaster.intersectObjects(objects, true);
   if (hits.length) {
-    const mesh = hits[0].object;
-    const entry = meshes.find(([, m]) => m === mesh);
-    if (entry) {
-      selectedTargetId = entry[0];
+    let hitObj = hits[0].object;
+    let hitId = null;
+    while (hitObj) {
+      if (hitObj.userData && hitObj.userData.entityId) {
+        hitId = hitObj.userData.entityId;
+        break;
+      }
+      hitObj = hitObj.parent;
+    }
+    if (hitId) {
+      selectedTargetId = hitId;
       attackedTargetId = null;
       return;
     }
@@ -340,9 +472,10 @@ function renderHud(me, currentTarget) {
   const nextLevelExp = me.nextLevelExp || levelStartExp + 100;
   const expInLevel = Math.max(0, me.exp - levelStartExp);
   const expNeeded = Math.max(1, nextLevelExp - levelStartExp);
+  const heading = ((THREE.MathUtils.radToDeg(me.angle || 0) % 360) + 360) % 360;
   statsEl.textContent =
     `HP: ${Math.ceil(me.hp)} / ${me.maxHp} | EXP: ${expInLevel}/${expNeeded} (SUMA ${me.exp}) | LVL: ${me.level} | ` +
-    `Score: ${me.score} | Heal CD: ${healLeft.toFixed(1)}s | Zoom: ${cameraZoomFactor.toFixed(2)}x`;
+    `Score: ${me.score} | Kurs: ${heading.toFixed(0)}° | Heal CD: ${healLeft.toFixed(1)}s | Zoom: ${cameraZoomFactor.toFixed(2)}x`;
   coordsEl.textContent = `Koordy: X ${Math.round(me.x)} | Y ${Math.round(me.y)} | Graczy: ${state.players.length}`;
   const targetKind = currentTarget
     ? (state.players.some((p) => p.id === currentTarget.id) ? "PLAYER" : "MOB")
@@ -359,6 +492,9 @@ function animate() {
   requestAnimationFrame(animate);
 
   if (!state) {
+    for (const el of entityLabels.values()) {
+      el.style.display = "none";
+    }
     renderer.render(scene, camera);
     return;
   }
@@ -379,6 +515,7 @@ function animate() {
     upsertEntity(p.id, "player", p.x, p.y, p.angle, null, p.id === myId);
   }
   clearMissing(entityMeshes, activeEntities);
+  clearMissingLabels(activeEntities);
 
   const activeBullets = new Set();
   for (const b of state.bullets) {
@@ -386,6 +523,7 @@ function animate() {
     upsertBullet(b.id, b.x, b.y);
   }
   clearMissing(bulletMeshes, activeBullets);
+  clearMissingBulletRenderState(activeBullets);
 
   const meSceneX = worldToSceneX(me.x);
   const meSceneZ = worldToSceneZ(me.y);
@@ -396,16 +534,38 @@ function animate() {
   const currentTarget = selectedTargetId ? (state.players.concat(state.mobs)).find((e) => e.id === selectedTargetId) : null;
   const attackedTarget = attackedTargetId ? (state.players.concat(state.mobs)).find((e) => e.id === attackedTargetId) : null;
 
+  for (const p of state.players) {
+    const pRender = entityRenderState.get(p.id);
+    const px = pRender ? pRender.x : worldToSceneX(p.x);
+    const pz = pRender ? pRender.z : worldToSceneZ(p.y);
+    const hpText = `${Math.ceil(p.hp)}/${Math.ceil(p.maxHp || p.hp)}`;
+    const nick = p.id === myId ? `${p.name} (Ty)` : p.name;
+    upsertEntityLabel(p.id, `${nick} | HP ${hpText}`, p.id === myId ? "#9bffd1" : "#d9ecff", px, 22, pz);
+  }
+  for (const m of state.mobs) {
+    const mRender = entityRenderState.get(m.id);
+    const mx = mRender ? mRender.x : worldToSceneX(m.x);
+    const mz = mRender ? mRender.z : worldToSceneZ(m.y);
+    upsertEntityLabel(m.id, `${m.name} | HP ${Math.ceil(m.hp)}`, "#ffd2c0", mx, 18, mz);
+  }
+
+  const setEntityEmissive = (entity, colorHex, intensity) => {
+    if (!entity) return;
+    entity.traverse((child) => {
+      const mat = child.material;
+      if (!mat || !("emissive" in mat)) return;
+      mat.emissive.setHex(colorHex);
+      mat.emissiveIntensity = intensity;
+    });
+  };
+
   for (const [id, mesh] of targetMeshMap.entries()) {
     if (id === selectedTargetId) {
-      mesh.material.emissive = new THREE.Color(0x7a6a10);
-      mesh.material.emissiveIntensity = 0.7;
+      setEntityEmissive(mesh, 0x7a6a10, 0.7);
     } else if (id === attackedTargetId && attackedTarget) {
-      mesh.material.emissive = new THREE.Color(0x8a1111);
-      mesh.material.emissiveIntensity = 0.8;
+      setEntityEmissive(mesh, 0x8a1111, 0.8);
     } else {
-      mesh.material.emissive = new THREE.Color(0x000000);
-      mesh.material.emissiveIntensity = 0;
+      setEntityEmissive(mesh, 0x000000, 0);
     }
   }
 
