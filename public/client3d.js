@@ -68,6 +68,35 @@ const targetMeshMap = new Map();
 let cameraZoomFactor = 1;
 const minZoom = 0.55;
 const maxZoom = 2.2;
+const DEFAULT_WORLD_WIDTH = 2600;
+const DEFAULT_WORLD_HEIGHT = 1800;
+
+function worldSize() {
+  return {
+    width: (state && state.world && state.world.width) || DEFAULT_WORLD_WIDTH,
+    height: (state && state.world && state.world.height) || DEFAULT_WORLD_HEIGHT
+  };
+}
+
+function worldToSceneX(x) {
+  const { width } = worldSize();
+  return x - width / 2;
+}
+
+function worldToSceneZ(y) {
+  const { height } = worldSize();
+  return y - height / 2;
+}
+
+function sceneToWorldX(x) {
+  const { width } = worldSize();
+  return x + width / 2;
+}
+
+function sceneToWorldY(z) {
+  const { height } = worldSize();
+  return z + height / 2;
+}
 
 function resize() {
   const w = window.innerWidth;
@@ -252,7 +281,7 @@ function upsertEntity(id, kind, x, y, angle, color, isMine = false) {
   if (kind === "mob") {
     mesh.material.color.set(color || 0xc66e51);
   }
-  mesh.position.set(x, 8, y);
+  mesh.position.set(worldToSceneX(x), 8, worldToSceneZ(y));
   mesh.rotation.y = -angle + Math.PI / 2;
   targetMeshMap.set(id, mesh);
 }
@@ -264,7 +293,7 @@ function upsertBullet(id, x, y) {
     scene.add(mesh);
     bulletMeshes.set(id, mesh);
   }
-  mesh.position.set(x, 3.5, y);
+  mesh.position.set(worldToSceneX(x), 3.5, worldToSceneZ(y));
 }
 
 function pickTargetOrMove(event) {
@@ -292,7 +321,7 @@ function pickTargetOrMove(event) {
   const plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
   const point = new THREE.Vector3();
   if (raycaster.ray.intersectPlane(plane, point)) {
-    sendAction("moveTo", null, { x: point.x, y: point.z });
+    sendAction("moveTo", null, { x: sceneToWorldX(point.x), y: sceneToWorldY(point.z) });
   }
 }
 
@@ -315,7 +344,10 @@ function renderHud(me, currentTarget) {
     `HP: ${Math.ceil(me.hp)} / ${me.maxHp} | EXP: ${expInLevel}/${expNeeded} (SUMA ${me.exp}) | LVL: ${me.level} | ` +
     `Score: ${me.score} | Heal CD: ${healLeft.toFixed(1)}s | Zoom: ${cameraZoomFactor.toFixed(2)}x`;
   coordsEl.textContent = `Koordy: X ${Math.round(me.x)} | Y ${Math.round(me.y)} | Graczy: ${state.players.length}`;
-  targetEl.textContent = currentTarget ? `Cel: ${currentTarget.kind.toUpperCase()} (${Math.ceil(currentTarget.hp)} HP)` : "Cel: brak";
+  const targetKind = currentTarget
+    ? (state.players.some((p) => p.id === currentTarget.id) ? "PLAYER" : "MOB")
+    : "";
+  targetEl.textContent = currentTarget ? `Cel: ${targetKind} (${Math.ceil(currentTarget.hp)} HP)` : "Cel: brak";
   attackBtn.disabled = !currentTarget;
   mombyBtn.disabled = !currentTarget || mombyLeft > 0;
   healBtn.disabled = healLeft > 0 || me.hp >= me.maxHp;
@@ -355,9 +387,11 @@ function animate() {
   }
   clearMissing(bulletMeshes, activeBullets);
 
-  const desiredCam = new THREE.Vector3(me.x, 230 / cameraZoomFactor, me.y + 260 / cameraZoomFactor);
+  const meSceneX = worldToSceneX(me.x);
+  const meSceneZ = worldToSceneZ(me.y);
+  const desiredCam = new THREE.Vector3(meSceneX, 230 / cameraZoomFactor, meSceneZ + 260 / cameraZoomFactor);
   camera.position.lerp(desiredCam, 0.14);
-  camera.lookAt(me.x, 0, me.y);
+  camera.lookAt(meSceneX, 0, meSceneZ);
 
   const currentTarget = selectedTargetId ? (state.players.concat(state.mobs)).find((e) => e.id === selectedTargetId) : null;
   const attackedTarget = attackedTargetId ? (state.players.concat(state.mobs)).find((e) => e.id === attackedTargetId) : null;
