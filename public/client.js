@@ -204,6 +204,38 @@ function findById(id) {
   return allTargetableEntities().find((e) => e.id === id) || null;
 }
 
+function hashBulletId(id) {
+  let h = 2166136261;
+  for (let i = 0; i < id.length; i += 1) {
+    h ^= id.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return (h >>> 0) / 4294967295;
+}
+
+function drawPseudo3DBullet(bullet, cameraX, cameraY, nowMs) {
+  const seed = hashBulletId(bullet.id);
+  const speed = 1.2 + seed * 1.4;
+  const phase = seed * Math.PI * 2;
+  const t = ((nowMs / 1000) * speed + phase) % (Math.PI * 2);
+  const arc = Math.max(0, Math.sin(t));
+  const liftPx = 6 + arc * 14;
+  const screenX = (bullet.x - cameraX) * zoom;
+  const baseY = (bullet.y - cameraY) * zoom;
+  const screenY = baseY - liftPx;
+
+  // Shadow gives a clear "height above water" cue.
+  ctx.fillStyle = "rgba(0, 0, 0, 0.28)";
+  ctx.beginPath();
+  ctx.ellipse(screenX, baseY + 1, bullet.radius * zoom * 1.25, bullet.radius * zoom * 0.8, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.fillStyle = "#ffd067";
+  ctx.beginPath();
+  ctx.arc(screenX, screenY, bullet.radius * zoom, 0, Math.PI * 2);
+  ctx.fill();
+}
+
 function drawShip(x, y, angle, radius, color, hp, maxHp, name, subtitle = "") {
   ctx.save();
   ctx.translate(x, y);
@@ -266,6 +298,7 @@ function drawGrid(cameraX, cameraY, world, scale) {
 }
 
 function render() {
+  const nowMs = performance.now();
   requestAnimationFrame(render);
   ctx.fillStyle = "#0a2134";
   ctx.fillRect(0, 0, canvas.width, canvas.height);
@@ -287,10 +320,7 @@ function render() {
   drawGrid(cameraX, cameraY, state.world, zoom);
 
   for (const b of state.bullets) {
-    ctx.fillStyle = "#ffd067";
-    ctx.beginPath();
-    ctx.arc((b.x - cameraX) * zoom, (b.y - cameraY) * zoom, b.radius * zoom, 0, Math.PI * 2);
-    ctx.fill();
+    drawPseudo3DBullet(b, cameraX, cameraY, nowMs);
   }
 
   for (const m of state.mobs) {
